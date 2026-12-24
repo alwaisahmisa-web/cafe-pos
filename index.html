@@ -4,6 +4,9 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
     <title>CafePOS — Kasir Modern</title>
     <meta name="theme-color" id="meta-theme-color" content="#F52E64" />
     <meta name="description" content="Aplikasi POS Kasir Cafe Modern Minimalist berbasis Web & PWA" />
@@ -817,6 +820,14 @@
                                 Pasang CafePOS di layar utama tablet/HP kasir agar tampil layar penuh (*standalone*)
                                 tanpa address bar browser.
                             </p>
+                            <div class="mt-4 pt-4 border-t border-borderSoft flex items-center justify-between gap-3">
+                                <span class="text-[11px] text-mutedText">Versi aplikasi: <strong id="app-version-label" class="text-heading">2026.12.24</strong></span>
+                                <button type="button" onclick="clearAppCacheAndReload()"
+                                    class="px-3.5 py-2 rounded-xl bg-canvas hover:bg-primary/10 hover:text-primary border border-borderSoft text-heading text-xs font-semibold transition inline-flex items-center gap-1.5">
+                                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                                    <span>Bersihkan Cache</span>
+                                </button>
+                            </div>
                         </div>
 
                         <!-- User Management (Admin Only) -->
@@ -1261,21 +1272,41 @@
                 const manifestUri = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifestObj));
                 document.getElementById('pwa-manifest').setAttribute('href', manifestUri);
 
-                // Register inline Service Worker via Blob URL safely
+                // Auto-purge stale browser caches when APP_VERSION changes
+                const APP_VERSION = '2026.12.24';
+                const verLabel = document.getElementById('app-version-label');
+                if (verLabel) verLabel.textContent = APP_VERSION;
+
+                const savedVer = localStorage.getItem('cafepos_app_version');
+                if (savedVer !== APP_VERSION) {
+                    if ('caches' in window) {
+                        caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k)))).catch(() => { });
+                    }
+                    localStorage.setItem('cafepos_app_version', APP_VERSION);
+                }
+
+                // Register inline Service Worker via Blob URL safely (network-first, no stale cache)
                 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
                     const swCode = `
-            const CACHE_NAME = 'cafepos-v1';
+            const CACHE_NAME = 'cafepos-v${APP_VERSION}';
             self.addEventListener('install', (e) => { self.skipWaiting(); });
-            self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
+            self.addEventListener('activate', (e) => {
+              e.waitUntil(
+                caches.keys().then((keys) =>
+                  Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+                ).then(() => clients.claim())
+              );
+            });
             self.addEventListener('fetch', (e) => {
+              if (e.request.method !== 'GET') return;
               e.respondWith(
-                fetch(e.request).catch(() => caches.match(e.request))
+                fetch(e.request, { cache: 'no-store' }).catch(() => caches.match(e.request))
               );
             });
           `;
                     const blob = new Blob([swCode], { type: 'application/javascript' });
                     const swUrl = URL.createObjectURL(blob);
-                    navigator.serviceWorker.register(swUrl).catch(() => { });
+                    navigator.serviceWorker.register(swUrl).then(reg => reg.update()).catch(() => { });
                 }
             } catch (e) {
                 // Safe fallback in sandboxed iframes
@@ -1295,6 +1326,27 @@
                 document.getElementById('pwa-install-banner')?.classList.add('hidden');
                 showToast('CafePOS berhasil diinstal ke perangkat!', 'success');
             });
+        }
+
+        async function clearAppCacheAndReload() {
+            try {
+                if ('caches' in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map(k => caches.delete(k)));
+                }
+                if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map(r => r.unregister()));
+                }
+                showToast('Cache dibersihkan! Memuat ulang...', 'success');
+                setTimeout(() => {
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('_v', String(Date.now()));
+                    window.location.replace(url.toString());
+                }, 400);
+            } catch (e) {
+                window.location.reload();
+            }
         }
 
         async function triggerPWAInstall() {
